@@ -49,6 +49,9 @@ export interface SiteDestination {
   locationType?: LocationType;
   isActive?: boolean;
   isApproved?: boolean; // Approved traversable route verified from Gate 1
+  approvedBy?: string;
+  approvedAt?: string;
+  routeVersion?: string;
   approvedRouteSvg?: string;
 }
 
@@ -209,6 +212,24 @@ export interface DeliveryLoad {
   clarificationNotes?: string;
 }
 
+export type BookingSubtype = 'material' | 'plant_hire' | 'service';
+
+export interface HireDetails {
+  equipmentId?: string;
+  hireStartDate?: string;
+  hireEndDate?: string;
+  offHireAt?: string;
+  collectionScheduled?: boolean;
+  rateBasis?: 'daily' | 'weekly' | 'fixed';
+}
+
+export interface ServiceDetails {
+  attendanceStatus?: 'pending' | 'attended' | 'completed' | 'disputed';
+  attendanceNotes?: string;
+  completedBy?: string;
+  completedAt?: string;
+}
+
 export interface Order {
   id: string;
   orderNumber: string; // e.g. DJ-2026-0842 or #SF-1024
@@ -218,7 +239,19 @@ export interface Order {
   siteName: string;
   supplierId: string;
   supplierName: string;
+  // Unregistered / External Supplier
+  isExternalSupplier?: boolean;
+  externalSupplierName?: string;
+  externalSupplierEmail?: string;
+  externalSupplierPhone?: string;
+  inviteToken?: string;
+  inviteStatus?: 'pending' | 'accepted' | 'declined' | 'assisted' | 'registered';
+  assistedBooking?: boolean;
+  assistedDriverName?: string;
+  assistedVehicleReg?: string;
+  assignedDriverName?: string;
   type: OrderType;
+  bookingSubtype?: BookingSubtype;
   category: string; // Concrete, Aggregates, Rebar, Waste, Plant Hire, Service
   description: string;
   orderedQty: number;
@@ -232,10 +265,18 @@ export interface Order {
   vehicleReg?: string; // Vehicle registration or unique identification
   requestedDate: string; // YYYY-MM-DD
   timeSlot: string; // e.g. 08:30 - 09:30
+  hireDetails?: HireDetails;
+  serviceDetails?: ServiceDetails;
   // Commercial details strictly omitted in driver selector
   unitPrice: number;
   totalPrice: number;
   commercialTerms: string;
+  // Financial truth
+  invoicedValue?: number;
+  invoiceRef?: string;
+  paidValue?: number;
+  paymentStatus?: 'unpaid' | 'invoiced' | 'partially_paid' | 'paid';
+  paidAt?: string;
   status: OrderStatus;
   createdAt: string;
   notes?: string;
@@ -280,6 +321,10 @@ export interface Visit {
   marshalFlagReason?: string;
   // Verification details
   verifiedBy?: string;
+  receiverSignature?: string;
+  photoEvidenceUrl?: string;
+  unplanned?: boolean;
+  unplannedReason?: string;
   serviceCompletedStatus?: 'completed' | 'disputed' | 'pending';
   discrepancy?: DiscrepancyRecord;
   proofNote?: string;

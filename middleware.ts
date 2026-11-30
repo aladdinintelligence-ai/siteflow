@@ -9,6 +9,7 @@ const ROUTE_PERMISSIONS: Record<string, string[]> = {
   '/supplier': ['supplier', 'manager', 'director'],
   '/driver': ['driver', 'manager', 'director'],
   '/marshal': ['marshal', 'manager', 'director'],
+  '/supervisor': ['marshal', 'manager', 'director'],
   '/analyst': ['analyst', 'manager', 'director'],
   '/discovery': ['manager', 'director'],
   '/profile': ['manager', 'director', 'ordering', 'supplier', 'driver', 'marshal', 'analyst'],
@@ -24,29 +25,71 @@ const ROLE_DEFAULT_PATHS: Record<string, string> = {
   analyst: '/analyst',
 };
 
-// Safe base64url decode helper for edge runtime
-function decodeJwtPayload(token: string): any | null {
+const JWT_SECRET = process.env.JWT_SECRET || 'siteflow_jwt_secret_dj_civil_2026';
+
+function base64UrlToUint8Array(base64Url: string): Uint8Array {
+  const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+// Cryptographic HMAC-SHA256 JWT verification for Edge Runtime
+async function verifyJwt(token: string): Promise<any | null> {
   try {
     const parts = token.split('.');
     if (parts.length !== 3) return null;
-    const base64Url = parts[1];
-    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-    const jsonPayload = decodeURIComponent(
-      atob(base64)
-        .split('')
-        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-        .join('')
+
+    const [headerB64, payloadB64, signatureB64] = parts;
+    const keyData = new TextEncoder().encode(JWT_SECRET);
+    const cryptoKey = await crypto.subtle.importKey(
+      'raw',
+      keyData,
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
     );
-    return JSON.parse(jsonPayload);
+
+    const data = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+    const signature = base64UrlToUint8Array(signatureB64);
+
+    const isValid = await crypto.subtle.verify(
+      'HMAC',
+      cryptoKey,
+      signature.buffer as ArrayBuffer,
+      data
+    );
+    if (!isValid) return null;
+
+    const payloadBytes = base64UrlToUint8Array(payloadB64);
+    const jsonPayload = new TextDecoder().decode(payloadBytes);
+    const payload = JSON.parse(jsonPayload);
+
+    // Enforce expiration if present
+    if (payload.exp && Date.now() >= payload.exp * 1000) {
+      return null;
+    }
+
+    return payload;
   } catch {
     return null;
   }
 }
 
-export function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+
+  // Token-gated external supplier invite route is accessible without login
+  if (pathname.startsWith('/supplier/invite/')) {
+    return NextResponse.next();
+  }
+
   const token = request.cookies.get('siteflow_jwt_token')?.value;
-  const payload = token ? decodeJwtPayload(token) : null;
+  const payload = token ? await verifyJwt(token) : null;
 
   // Redirect legacy /director and /ordering to unified /manager dashboard
   if (pathname === '/director' || pathname === '/ordering') {
@@ -77,7 +120,7 @@ export function middleware(request: NextRequest) {
   );
 
   if (protectedRouteKey) {
-    // If no valid session token exists, redirect to login
+    // If no valid signed session token exists, redirect to login
     if (!token || !payload) {
       const loginUrl = new URL('/login', request.url);
       loginUrl.searchParams.set('redirect', pathname);
@@ -110,7 +153,9 @@ export const config = {
     '/supplier/:path*',
     '/driver/:path*',
     '/marshal/:path*',
+    '/supervisor/:path*',
     '/analyst/:path*',
     '/discovery/:path*',
+    '/profile/:path*',
   ],
 };

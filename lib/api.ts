@@ -107,6 +107,22 @@ export const api = {
       }),
     stats: (siteKey?: string) =>
       apiRequest(`/orders/stats${siteKey ? `?siteKey=${siteKey}` : ''}`),
+    getByInviteToken: (token: string) => apiRequest(`/orders/invite/${token}`),
+    respondToInvite: (token: string, data: any) =>
+      apiRequest(`/orders/invite/${token}/respond`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    updateFinancial: (id: string, data: { invoiceRef?: string; invoicedValue?: number; paidValue?: number; paymentStatus?: string }) =>
+      apiRequest(`/orders/${id}/financial`, {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }),
+    updateLifecycle: (id: string, data: { offHire?: boolean; collectionScheduled?: boolean; attendanceStatus?: string; attendanceNotes?: string }) =>
+      apiRequest(`/orders/${id}/lifecycle`, {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }),
   },
 
   // Supplier
@@ -120,6 +136,32 @@ export const api = {
     getDrivers: (supplierKey?: string) =>
       apiRequest(`/supplier/drivers${supplierKey ? `?supplierKey=${supplierKey}` : ''}`),
     getSuppliers: () => apiRequest('/supplier/list'),
+    getLoads: (params?: { supplierKey?: string; siteKey?: string; orderNumber?: string }) => {
+      const sp = new URLSearchParams();
+      if (params?.supplierKey) sp.set('supplierKey', params.supplierKey);
+      if (params?.siteKey) sp.set('siteKey', params.siteKey);
+      if (params?.orderNumber) sp.set('orderNumber', params.orderNumber);
+      return apiRequest(`/supplier/loads?${sp.toString()}`);
+    },
+    splitOrder: (orderId: string, data?: { payloadPerLoad?: number }) =>
+      apiRequest(`/supplier/orders/${orderId}/split`, {
+        method: 'POST',
+        body: JSON.stringify(data || {}),
+      }),
+    assignLoad: (loadId: string, data: { driverKey: string; vehicleReg?: string; driverName?: string }) =>
+      apiRequest(`/supplier/loads/${loadId}/assign`, {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }),
+    dispatchLoad: (loadId: string) =>
+      apiRequest(`/supplier/loads/${loadId}/dispatch`, {
+        method: 'POST',
+      }),
+    requestClarification: (orderId: string, notes: string) =>
+      apiRequest(`/supplier/orders/${orderId}/clarification`, {
+        method: 'POST',
+        body: JSON.stringify({ notes }),
+      }),
     acceptAndAssign: (orderId: string, data: { driverKey: string; vehicleReg?: string; eta?: string }) =>
       apiRequest(`/supplier/orders/${orderId}/accept`, {
         method: 'POST',
@@ -158,13 +200,37 @@ export const api = {
 
   // Gate & Marshal
   gate: {
-    scanIn: (data: { qrPayload?: string; visitId?: string; orderNumber?: string; gateId?: string }) =>
+    scanIn: (data: { qrPayload?: string; visitId?: string; orderNumber?: string; gateId?: string; siteKey?: string }) =>
       apiRequest('/gate/scan-in', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    authoriseEntry: (data: { visitId?: string; gateId?: string; orderNumber?: string }) =>
+      apiRequest('/gate/authorise', {
         method: 'POST',
         body: JSON.stringify(data),
       }),
     getExpected: (siteKey?: string) =>
       apiRequest(`/gate/expected${siteKey ? `?siteKey=${siteKey}` : ''}`),
+    getManifest: (siteKey?: string, date?: string) => {
+      const sp = new URLSearchParams();
+      if (siteKey) sp.set('siteKey', siteKey);
+      if (date) sp.set('date', date);
+      return apiRequest(`/gate/manifest?${sp.toString()}`);
+    },
+    logUnplanned: (data: {
+      siteKey: string;
+      supplierName?: string;
+      driverName: string;
+      vehicleReg: string;
+      destinationId?: string;
+      reason?: string;
+      authoriseImmediately?: boolean;
+    }) =>
+      apiRequest('/gate/unplanned', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
     getOnSite: (siteKey?: string) =>
       apiRequest(`/gate/on-site${siteKey ? `?siteKey=${siteKey}` : ''}`),
     getExitLogs: (siteKey?: string) =>
@@ -176,11 +242,6 @@ export const api = {
       }),
     manualEntry: (data: { visitId: string; gateId?: string }) =>
       apiRequest('/gate/manual-entry', {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }),
-    authoriseEntry: (data: { visitId: string; gateId?: string; orderNumber?: string }) =>
-      apiRequest('/gate/authorise-entry', {
         method: 'POST',
         body: JSON.stringify(data),
       }),

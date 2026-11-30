@@ -30,12 +30,35 @@ export const LiveTrackingView: React.FC<LiveTrackingViewProps> = ({ initialLoadI
     initialLoadId || deliveryLoads[0]?.id || ''
   );
   const [locationSharingConsent, setLocationSharingConsent] = useState(true);
+  const [gpsStatus, setGpsStatus] = useState<'simulated' | 'live' | 'unavailable'>('simulated');
+  const [liveCoords, setLiveCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   // Active load to track
   const activeLoad =
     deliveryLoads.find((l) => l.id === selectedLoadId) ||
     deliveryLoads.find((l) => l.status === 'dispatched') ||
     deliveryLoads[0];
+
+  const lastPingMs = activeLoad?.tracking?.lastPingAt ? new Date(activeLoad.tracking.lastPingAt).getTime() : 0;
+  const isStalePing = Boolean(lastPingMs && Date.now() - lastPingMs > 120_000);
+
+  const handleEnableBrowserGps = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsStatus('unavailable');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGpsStatus('live');
+        setLiveCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      },
+      () => {
+        setGpsStatus('unavailable');
+        setLocationSharingConsent(false);
+      },
+      { enableHighAccuracy: true, timeout: 5000 }
+    );
+  };
 
   if (!activeLoad) {
     return (
@@ -277,29 +300,55 @@ export const LiveTrackingView: React.FC<LiveTrackingViewProps> = ({ initialLoadI
                 <Navigation className="w-5 h-5 text-[#16A34A]" />
               </div>
 
-              <div className="p-3.5 bg-[#F8F8F6] rounded-xl border border-[#E7E5E0]">
-                <span className="text-[#6B7280] block text-[11px]">Current Telematics Location</span>
-                <span className="font-semibold text-[#14171A] block mt-0.5">
+              <div className="p-3.5 bg-[#F8F8F6] rounded-xl border border-[#E7E5E0] space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#6B7280] block text-[11px]">Current Telematics Location</span>
+                  {!locationSharingConsent || gpsStatus === 'unavailable' ? (
+                    <span className="px-1.5 py-0.5 rounded bg-[#FEE2E2] text-[#DC2626] text-[9px] font-bold uppercase">
+                      Status-Only Fallback
+                    </span>
+                  ) : isStalePing ? (
+                    <span className="px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#B45309] text-[9px] font-bold uppercase">
+                      Stale (&gt;2m)
+                    </span>
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded bg-[#DCFCE7] text-[#15803D] text-[9px] font-bold uppercase">
+                      {gpsStatus === 'live' ? 'Live Browser GPS' : 'Simulated Feed'}
+                    </span>
+                  )}
+                </div>
+                <span className="font-semibold text-[#14171A] block">
                   {currentStep >= 3
                     ? 'Chatham Gate 1 — Completed Scan-Out'
                     : currentStep >= 2
                     ? 'Chatham Capstone — Phase 2A Link Road'
-                    : locationSharingConsent
-                    ? 'A2 Rochester Way approaching East Hill'
-                    : 'Location sharing offline (status only)'}
+                    : !locationSharingConsent || gpsStatus === 'unavailable'
+                    ? 'Tracking unavailable (Status-only fallback)'
+                    : liveCoords
+                    ? `GPS ${liveCoords.lat.toFixed(4)}, ${liveCoords.lng.toFixed(4)}`
+                    : 'A2 Rochester Way approaching East Hill'}
                 </span>
-                <span className="text-[10px] text-[#9CA3AF] block mt-1">
-                  Speed: {currentStep >= 2 ? '0 mph' : '34 mph'} • Heading: East (Medway Corridor)
-                </span>
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[10px] text-[#9CA3AF]">
+                    Speed: {currentStep >= 2 ? '0 mph' : '34 mph'} • Heading: East
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleEnableBrowserGps}
+                    className="text-[10px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                  >
+                    Ping Device GPS
+                  </button>
+                </div>
               </div>
             </div>
 
             <div className="p-3 bg-[#FEF3C7]/40 rounded-xl border border-[#FDE68A] text-[11px] text-[#B45309] space-y-1">
               <span className="font-bold flex items-center gap-1">
-                <AlertCircle className="w-3.5 h-3.5" /> Telematics Disclaimer
+                <AlertCircle className="w-3.5 h-3.5" /> Mobile Browser GPS Notice
               </span>
               <p className="leading-relaxed">
-                Live vehicle telematics are subject to driver consent and active connectivity. Official check-in and check-out are certified by Gate 1 Marshal scans.
+                Live GPS updates require driver permission and an active foreground browser tab (background tracking is not guaranteed in mobile web browsers). Official entry/exit is certified by Gate 1 Marshal scans.
               </p>
             </div>
           </div>

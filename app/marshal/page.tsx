@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useAppStore } from '@/lib/store';
 import { Visit } from '@/lib/types';
 import { StatusBadge } from '@/components/shared/StatusBadge';
@@ -23,15 +23,27 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { api } from '@/lib/api';
 
-type MarshalTab = 'expected' | 'onsite' | 'exits';
+type MarshalTab = 'expected' | 'manifest' | 'onsite' | 'exits';
 
 export default function MarshalPage() {
-  const { visits, sites, currentSiteId, scanOut, marshalAuthoriseEntry } = useAppStore();
+  const { visits, orders, sites, currentSiteId, scanOut, marshalAuthoriseEntry, syncFromBackend, showToast } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<MarshalTab>('expected');
   const [selectedGateId, setSelectedGateId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [manifestDate, setManifestDate] = useState<string>('');
+  useEffect(() => {
+    if (!manifestDate) {
+      setManifestDate(new Date().toISOString().split('T')[0]);
+    }
+  }, [manifestDate]);
+  const [isUnplannedOpen, setIsUnplannedOpen] = useState(false);
+  const [unplannedDriver, setUnplannedDriver] = useState('');
+  const [unplannedReg, setUnplannedReg] = useState('');
+  const [unplannedSupplier, setUnplannedSupplier] = useState('');
+  const [unplannedReason, setUnplannedReason] = useState('');
 
   // Modals
   const [flagVisit, setFlagVisit] = useState<Visit | null>(null);
@@ -120,8 +132,16 @@ export default function MarshalPage() {
           </p>
         </div>
 
-        {/* Header Actions: Present QR & Active Gate Filter */}
-        <div className="flex items-center gap-2">
+        {/* Header Actions: Present QR, Unplanned Arrival & Active Gate Filter */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setIsUnplannedOpen(true)}
+            className="h-9 px-3.5 bg-white hover:bg-[#F7F7F5] text-[#14171A] border border-[#E7E5E0] rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 text-[#B45309]" />
+            <span>Log Unplanned Arrival</span>
+          </button>
+
           <button
             onClick={() => setIsPresentQrOpen(true)}
             className="h-9 px-3.5 bg-[#14171A] hover:bg-[#2A2F35] text-white rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer shadow-[0_1px_2px_rgba(20,23,26,0.04)]"
@@ -231,6 +251,18 @@ export default function MarshalPage() {
                 {queueVisits.length}
               </span>
             )}
+          </button>
+
+          <button
+            onClick={() => setActiveTab('manifest')}
+            className={cn(
+              'pb-3 font-medium transition-colors relative flex items-center gap-2 cursor-pointer whitespace-nowrap',
+              activeTab === 'manifest'
+                ? 'text-[#14171A] font-semibold border-b-2 border-[#14171A]'
+                : 'text-[#6B7280] hover:text-[#14171A]'
+            )}
+          >
+            <span>Daily Manifest</span>
           </button>
 
           <button
@@ -677,6 +709,89 @@ export default function MarshalPage() {
         </div>
       )}
 
+      {/* TAB: Daily Date-Filtered Manifest */}
+      {activeTab === 'manifest' && (
+        <div className="bg-white border border-[#E7E5E0] rounded-[12px] shadow-[0_1px_2px_rgba(20,23,26,0.04)] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#E7E5E0] bg-[#FAFAFA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-xs font-bold text-[#14171A] uppercase tracking-wider">
+                Daily Gate Arrival & Service Manifest
+              </h3>
+              <p className="text-[11px] text-[#6B7280]">
+                All expected arrivals, services, and unplanned vehicles for {currentSite.name} on {manifestDate}.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="text-[11px] font-semibold text-[#6B7280]">Date:</label>
+              <input
+                type="date"
+                value={manifestDate}
+                onChange={(e) => setManifestDate(e.target.value)}
+                className="h-8 px-2.5 bg-white border border-[#E7E5E0] rounded-lg text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#E7E5E0] bg-[#F8F8F6] text-[11px] font-semibold uppercase tracking-wider text-[#6B7280]">
+                  <th className="py-3 px-4">Order / Ref</th>
+                  <th className="py-3 px-4">Supplier & Cargo / Service</th>
+                  <th className="py-3 px-4">Driver & Vehicle</th>
+                  <th className="py-3 px-4">Destination</th>
+                  <th className="py-3 px-4">ETA / Window</th>
+                  <th className="py-3 px-4 text-right">Manifest Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E7E5E0]">
+                {orders
+                  .filter((o) => (!currentSiteId || o.siteId === currentSiteId) && o.status !== 'declined')
+                  .map((order) => {
+                    const visit = siteVisits.find((v) => v.orderNumber === order.orderNumber || v.orderId === order.id);
+                    const todayStr = new Date().toISOString().split('T')[0];
+                    let manifestStatus = 'ORDERED';
+                    let badgeClass = 'bg-[#F3F4F6] text-[#4B5563]';
+                    if (visit) {
+                      if (visit.status === 'completed') { manifestStatus = 'DEPARTED'; badgeClass = 'bg-[#DCFCE7] text-[#15803D]'; }
+                      else if (visit.status === 'on_site' || visit.status === 'verified') { manifestStatus = 'ON SITE'; badgeClass = 'bg-[#DBEAFE] text-[#1D4ED8]'; }
+                      else if (visit.status === 'at_gate') { manifestStatus = 'AT GATE'; badgeClass = 'bg-[#FEF3C7] text-[#B45309]'; }
+                      else if (visit.status === 'en_route') { manifestStatus = 'EN ROUTE'; badgeClass = 'bg-[#EFF6FF] text-[#2563EB]'; }
+                      else { manifestStatus = 'CONFIRMED'; badgeClass = 'bg-[#F3F4F6] text-[#14171A]'; }
+                    } else if (order.status === 'accepted') {
+                      manifestStatus = 'CONFIRMED'; badgeClass = 'bg-[#EFF6FF] text-[#2563EB]';
+                    } else if (order.requestedDate < todayStr && order.status === 'pending') {
+                      manifestStatus = 'MISSED'; badgeClass = 'bg-[#FEE2E2] text-[#DC2626]';
+                    }
+                    return (
+                      <tr key={order.id} className="hover:bg-[#F9FAFB]">
+                        <td className="py-3 px-4 font-mono font-bold text-[#14171A]">{order.orderNumber}</td>
+                        <td className="py-3 px-4">
+                          <span className="font-semibold text-[#14171A] block">{order.supplierName}</span>
+                          <span className="text-[11px] text-[#6B7280]">{order.category} ({order.orderedQty} {order.unit})</span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="font-medium text-[#14171A] block">{visit?.driverName || order.assignedDriverName || order.assistedDriverName || 'TBC'}</span>
+                          <span className="font-mono text-[11px] text-[#6B7280]">{visit?.vehicleReg || order.vehicleReg || 'Unassigned'}</span>
+                        </td>
+                        <td className="py-3 px-4 text-[#4B5563]">{order.destinationName}</td>
+                        <td className="py-3 px-4 font-mono text-[11px] text-[#6B7280]">
+                          {visit?.tracking?.estimatedArrivalMinutes ? `~${visit.tracking.estimatedArrivalMinutes} mins` : order.timeSlot}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${badgeClass}`}>
+                            {manifestStatus}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Modals */}
       <MarshalFlagModal
         visit={flagVisit}
@@ -696,6 +811,76 @@ export default function MarshalPage() {
         site={currentSite}
         visits={gateFilteredVisits}
       />
+
+      {/* Unplanned / Walk-in Arrival Modal */}
+      {isUnplannedOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await api.gate.logUnplanned({
+                  siteKey: currentSite.id,
+                  supplierName: unplannedSupplier.trim() || 'Walk-in Contractor',
+                  driverName: unplannedDriver.trim(),
+                  vehicleReg: unplannedReg.trim().toUpperCase(),
+                  reason: unplannedReason.trim() || 'Unscheduled gate arrival',
+                  authoriseImmediately: false,
+                });
+                await syncFromBackend();
+                showToast(`Unplanned arrival ${unplannedReg.toUpperCase()} logged at Gate 1.`);
+                setIsUnplannedOpen(false);
+                setUnplannedDriver('');
+                setUnplannedReg('');
+                setUnplannedSupplier('');
+                setUnplannedReason('');
+              } catch (err: any) {
+                showToast(`Failed to log unplanned arrival: ${err?.message || 'Check connection'}`);
+              }
+            }}
+            className="bg-white border border-[#E7E5E0] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-[#E7E5E0] pb-3">
+              <h3 className="text-sm font-bold text-[#14171A]">Log Unplanned / Walk-In Arrival</h3>
+              <button type="button" onClick={() => setIsUnplannedOpen(false)} className="text-[#6B7280] font-bold">✕</button>
+            </div>
+            <input
+              type="text"
+              required
+              value={unplannedDriver}
+              onChange={(e) => setUnplannedDriver(e.target.value)}
+              placeholder="Driver Full Name *"
+              className="w-full h-9 px-3 border border-[#E7E5E0] rounded-lg"
+            />
+            <input
+              type="text"
+              required
+              value={unplannedReg}
+              onChange={(e) => setUnplannedReg(e.target.value.toUpperCase())}
+              placeholder="Vehicle Registration *"
+              className="w-full h-9 px-3 border border-[#E7E5E0] rounded-lg font-mono uppercase"
+            />
+            <input
+              type="text"
+              value={unplannedSupplier}
+              onChange={(e) => setUnplannedSupplier(e.target.value)}
+              placeholder="Supplier / Contractor Company"
+              className="w-full h-9 px-3 border border-[#E7E5E0] rounded-lg"
+            />
+            <textarea
+              rows={2}
+              value={unplannedReason}
+              onChange={(e) => setUnplannedReason(e.target.value)}
+              placeholder="Reason for unscheduled arrival..."
+              className="w-full p-2.5 border border-[#E7E5E0] rounded-lg"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setIsUnplannedOpen(false)} className="h-9 px-4 border border-[#E7E5E0] rounded-lg">Cancel</button>
+              <button type="submit" className="h-9 px-4 bg-[#14171A] text-white rounded-lg font-semibold cursor-pointer">Log at Gate 1</button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

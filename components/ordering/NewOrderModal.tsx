@@ -2,8 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAppStore } from '@/lib/store';
-import { OrderType } from '@/lib/types';
-import { X, AlertCircle, Clock, Sparkles } from 'lucide-react';
+import { OrderType, BookingSubtype } from '@/lib/types';
+import { X, AlertCircle, Clock, Sparkles, Link as LinkIcon, Copy, CheckCircle2 } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils';
 
 interface NewOrderModalProps {
@@ -152,11 +152,34 @@ const SERVICE_CATEGORIES = [
 ];
 
 export const NewOrderModal: React.FC<NewOrderModalProps> = ({ isOpen, onClose }) => {
-  const { sites, suppliers, currentSiteId, createOrder } = useAppStore();
+  const { sites, suppliers, orders, currentSiteId, createOrder } = useAppStore();
 
   const [type, setType] = useState<OrderType>('material');
+  const [bookingSubtype, setBookingSubtype] = useState<BookingSubtype>('material');
   const [siteId, setSiteId] = useState(currentSiteId || sites[0]?.id || 'site-chatham');
   const [supplierId, setSupplierId] = useState(suppliers[0]?.id || 'sup-cemex');
+  // External / unregistered supplier fields
+  const [externalSupplierName, setExternalSupplierName] = useState('');
+  const [externalSupplierEmail, setExternalSupplierEmail] = useState('');
+  const [externalSupplierPhone, setExternalSupplierPhone] = useState('');
+  const [assistedBooking, setAssistedBooking] = useState(false);
+  const [assistedDriverName, setAssistedDriverName] = useState('');
+  const [assistedVehicleReg, setAssistedVehicleReg] = useState('');
+  const [createdOrderId, setCreatedOrderId] = useState<string | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  // Plant hire fields
+  const [equipmentId, setEquipmentId] = useState('');
+  const [hireStartDate, setHireStartDate] = useState('');
+  const [hireEndDate, setHireEndDate] = useState('');
+  const [rateBasis, setRateBasis] = useState<'daily' | 'weekly' | 'fixed'>('weekly');
+
+  useEffect(() => {
+    if (!hireStartDate) {
+      setHireStartDate(new Date().toISOString().split('T')[0]);
+    }
+  }, [hireStartDate]);
+
   const [destinationId, setDestinationId] = useState('');
   const [category, setCategory] = useState(MATERIAL_CATEGORIES[0].category);
   const [description, setDescription] = useState(MATERIAL_CATEGORIES[0].description);
@@ -165,6 +188,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({ isOpen, onClose })
   const [unitPrice, setUnitPrice] = useState<number>(MATERIAL_CATEGORIES[0].defaultPrice);
   const [commercialTerms, setCommercialTerms] = useState('Standard Net 30 days.');
   const [error, setError] = useState<string | null>(null);
+
+  const isExternalSupplier = supplierId === '__external__';
+  const createdOrderObj = createdOrderId ? orders.find((o) => o.id === createdOrderId) : null;
 
   const selectedSite = sites.find((s) => s.id === siteId) || sites[0];
 
@@ -175,16 +201,24 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({ isOpen, onClose })
     }
   }, [selectedSite, siteId]);
 
-  // Adjust defaults when type changes
-  const handleTypeChange = (newType: OrderType) => {
+  // Adjust defaults when subtype changes
+  const handleSubtypeChange = (subtype: BookingSubtype) => {
+    setBookingSubtype(subtype);
+    const newType: OrderType = subtype === 'service' ? 'service' : 'material';
     setType(newType);
-    if (newType === 'service') {
+    if (subtype === 'service') {
       const preset = SERVICE_CATEGORIES[0];
       setCategory(preset.category);
       setDescription(preset.description);
       setUnit(preset.unit);
       setOrderedQty(preset.defaultQty);
       setUnitPrice(preset.defaultPrice);
+    } else if (subtype === 'plant_hire') {
+      setCategory('Excavator / Plant Hire (On-Hire & Collection)');
+      setDescription('Plant hire equipment delivery IN, on-hire period, and scheduled collection OUT.');
+      setUnit('days');
+      setOrderedQty(5);
+      setUnitPrice(220.0);
     } else {
       const preset = MATERIAL_CATEGORIES[0];
       setCategory(preset.category);
@@ -229,6 +263,16 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({ isOpen, onClose })
     if (unitPrice <= 0) {
       setError('Unit price must be greater than zero.');
       return;
+    }
+    if (isExternalSupplier) {
+      if (!externalSupplierName.trim() || !externalSupplierEmail.trim()) {
+        setError('Please enter the external supplier company name and verified email.');
+        return;
+      }
+      if (assistedBooking && (!assistedDriverName.trim() || !assistedVehicleReg.trim())) {
+        setError('For Assisted Booking, enter driver name and vehicle registration.');
+        return;
+      }
     }
 
     const supplier = suppliers.find((s) => s.id === supplierId) || suppliers[0];
@@ -277,14 +321,22 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({ isOpen, onClose })
 
     const estimatedLoads = isAggregatePackage ? 5 : lines[0].estimatedLoads || 1;
 
-    createOrder({
+    const newId = createOrder({
       siteId,
       siteName: selectedSite?.name || 'Site Location',
       customerName: 'DJ Civils Ltd',
       orderedBy: 'Chris (Site Manager)',
-      supplierId: supplier.id,
-      supplierName: supplier.name,
+      supplierId: isExternalSupplier ? 'external-pending' : supplier.id,
+      supplierName: isExternalSupplier ? externalSupplierName.trim() : supplier.name,
+      isExternalSupplier,
+      externalSupplierName: isExternalSupplier ? externalSupplierName.trim() : undefined,
+      externalSupplierEmail: isExternalSupplier ? externalSupplierEmail.trim().toLowerCase() : undefined,
+      externalSupplierPhone: isExternalSupplier ? externalSupplierPhone.trim() : undefined,
+      assistedBooking: isExternalSupplier ? assistedBooking : false,
+      assistedDriverName: isExternalSupplier && assistedBooking ? assistedDriverName.trim() : undefined,
+      assistedVehicleReg: isExternalSupplier && assistedBooking ? assistedVehicleReg.trim().toUpperCase() : undefined,
       type,
+      bookingSubtype,
       category: category.trim(),
       description: description.trim(),
       orderedQty,
@@ -293,18 +345,30 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({ isOpen, onClose })
       estimatedLoads,
       destinationId: destination?.id || selectedSite?.destinations[0]?.id || 'dest-chatham-dock',
       destinationName: destination?.name || selectedSite?.destinations[0]?.name || 'Site Offload Zone',
-      // PCR Requirement: SM does NOT select vehicle or driver; supplier selects on dispatch
-      vehicleReg: undefined,
+      vehicleReg: isExternalSupplier && assistedBooking ? assistedVehicleReg.trim().toUpperCase() : undefined,
       requestedDate: new Date().toISOString().split('T')[0],
-      // PCR Requirement: Suppliers can deliver at any time (open delivery window)
       timeSlot: 'Set by Chris (Open delivery window)',
+      hireDetails:
+        bookingSubtype === 'plant_hire'
+          ? { equipmentId, hireStartDate, hireEndDate, rateBasis }
+          : undefined,
+      serviceDetails:
+        bookingSubtype === 'service'
+          ? { attendanceStatus: 'pending' }
+          : undefined,
       unitPrice,
       totalPrice,
       commercialTerms,
-      notes: 'Procured via DJ Civil Site Manager Portal. Open delivery window.',
+      notes: isExternalSupplier
+        ? `External supplier booking (${externalSupplierEmail.trim()}).`
+        : 'Procured via DJ Civil Site Manager Portal. Open delivery window.',
     });
 
-    onClose();
+    if (isExternalSupplier && !assistedBooking) {
+      setCreatedOrderId(newId);
+    } else {
+      onClose();
+    }
   };
 
   const calculatedTotal = orderedQty * unitPrice;
@@ -328,7 +392,69 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({ isOpen, onClose })
           </button>
         </div>
 
-        {/* Form Body */}
+        {/* Form Body or Generated Invite Confirmation */}
+        {createdOrderId ? (
+          <div className="p-6 space-y-4 text-xs">
+            <div className="p-4 bg-[#DCFCE7] border border-[#BBF7D0] rounded-xl flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-[#15803D] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h3 className="font-bold text-sm text-[#14171A]">
+                  External Supplier Order Created ({createdOrderObj?.orderNumber || 'Syncing...'})
+                </h3>
+                <p className="text-[#15803D]">
+                  Share this secure one-time invitation link with <strong>{externalSupplierName}</strong> ({externalSupplierEmail}) so they can accept, assign their driver/vehicle, and optionally register an account.
+                </p>
+              </div>
+            </div>
+
+            {createdOrderObj?.inviteToken ? (
+              <div className="p-3 bg-[#F8F8F6] border border-[#E7E5E0] rounded-xl space-y-2">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-[#6B7280] flex items-center gap-1">
+                  <LinkIcon className="w-3 h-3" /> Secure Supplier Invitation URL
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={`${typeof window !== 'undefined' ? window.location.origin : ''}/supplier/invite/${createdOrderObj.inviteToken}`}
+                    className="flex-1 h-9 px-3 bg-white border border-[#E7E5E0] rounded-lg font-mono text-[11px] text-[#14171A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(
+                        `${window.location.origin}/supplier/invite/${createdOrderObj.inviteToken}`
+                      );
+                      setCopiedInvite(true);
+                      setTimeout(() => setCopiedInvite(false), 2000);
+                    }}
+                    className="h-9 px-3 bg-[#14171A] text-white rounded-lg font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>{copiedInvite ? 'Copied!' : 'Copy Link'}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 bg-[#FEF3C7] border border-[#FDE68A] rounded-xl text-[#B45309]">
+                Generating secure invitation token with backend server...
+              </div>
+            )}
+
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatedOrderId(null);
+                  onClose();
+                }}
+                className="h-10 px-5 bg-[#14171A] text-white rounded-lg font-semibold cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           {error && (
             <div className="p-3 bg-[#FEE2E2] rounded-lg text-xs text-[#DC2626] flex items-center gap-2">
@@ -337,29 +463,38 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({ isOpen, onClose })
             </div>
           )}
 
-          {/* Type Toggle: Material vs Service */}
+          {/* Type Toggle: Material vs Plant Hire vs Service */}
           <div>
             <label className="text-xs font-semibold uppercase tracking-wider text-[#6B7280] block mb-1.5">
-              Booking Type
+              Booking Category Type
             </label>
-            <div className="grid grid-cols-2 gap-2 bg-[#F7F7F5] p-1 rounded-lg text-xs">
+            <div className="grid grid-cols-3 gap-2 bg-[#F7F7F5] p-1 rounded-lg text-xs">
               <button
                 type="button"
-                onClick={() => handleTypeChange('material')}
-                className={`py-2 px-3 rounded-md font-medium transition-colors cursor-pointer text-center ${
-                  type === 'material' ? 'bg-white text-[#14171A] shadow-xs' : 'text-[#6B7280] hover:text-[#14171A]'
+                onClick={() => handleSubtypeChange('material')}
+                className={`py-2 px-2 rounded-md font-medium transition-colors cursor-pointer text-center ${
+                  bookingSubtype === 'material' ? 'bg-white text-[#14171A] shadow-xs' : 'text-[#6B7280] hover:text-[#14171A]'
                 }`}
               >
-                Materials (Sand, Wood, Pipes, Cement)
+                Materials
               </button>
               <button
                 type="button"
-                onClick={() => handleTypeChange('service')}
-                className={`py-2 px-3 rounded-md font-medium transition-colors cursor-pointer text-center ${
-                  type === 'service' ? 'bg-white text-[#14171A] shadow-xs' : 'text-[#6B7280] hover:text-[#14171A]'
+                onClick={() => handleSubtypeChange('plant_hire')}
+                className={`py-2 px-2 rounded-md font-medium transition-colors cursor-pointer text-center ${
+                  bookingSubtype === 'plant_hire' ? 'bg-white text-[#14171A] shadow-xs' : 'text-[#6B7280] hover:text-[#14171A]'
                 }`}
               >
-                Services (Toilet Cleaning, Repairs)
+                Plant Hire
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSubtypeChange('service')}
+                className={`py-2 px-2 rounded-md font-medium transition-colors cursor-pointer text-center ${
+                  bookingSubtype === 'service' ? 'bg-white text-[#14171A] shadow-xs' : 'text-[#6B7280] hover:text-[#14171A]'
+                }`}
+              >
+                Services
               </button>
             </div>
           </div>
@@ -419,6 +554,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({ isOpen, onClose })
                     {sup.name}
                   </option>
                 ))}
+                <option value="__external__">+ New / External Supplier (Send Secure Invite)</option>
               </select>
             </div>
 
@@ -432,6 +568,97 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({ isOpen, onClose })
               </div>
             </div>
           </div>
+
+          {/* External / Unregistered Supplier Fields */}
+          {isExternalSupplier && (
+            <div className="p-3.5 bg-[#EFF6FF]/60 border border-[#BFDBFE] rounded-xl space-y-3 text-xs">
+              <span className="font-bold text-[#1E40AF] block">
+                External / Unregistered Supplier Details
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={externalSupplierName}
+                  onChange={(e) => setExternalSupplierName(e.target.value)}
+                  placeholder="Supplier Company Name *"
+                  className="h-9 px-3 bg-white border border-[#E7E5E0] rounded-lg"
+                />
+                <input
+                  type="email"
+                  required
+                  value={externalSupplierEmail}
+                  onChange={(e) => setExternalSupplierEmail(e.target.value)}
+                  placeholder="Verified Supplier Email *"
+                  className="h-9 px-3 bg-white border border-[#E7E5E0] rounded-lg"
+                />
+              </div>
+              <input
+                type="text"
+                value={externalSupplierPhone}
+                onChange={(e) => setExternalSupplierPhone(e.target.value)}
+                placeholder="Supplier Contact Phone (optional)"
+                className="w-full h-9 px-3 bg-white border border-[#E7E5E0] rounded-lg"
+              />
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] font-medium text-[#14171A]">
+                <input
+                  type="checkbox"
+                  checked={assistedBooking}
+                  onChange={(e) => setAssistedBooking(e.target.checked)}
+                />
+                <span>Assisted Booking (Supplier declined portal registration — enter driver/vehicle directly)</span>
+              </label>
+              {assistedBooking && (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    value={assistedDriverName}
+                    onChange={(e) => setAssistedDriverName(e.target.value)}
+                    placeholder="Driver Name *"
+                    className="h-9 px-3 bg-white border border-[#E7E5E0] rounded-lg"
+                  />
+                  <input
+                    type="text"
+                    value={assistedVehicleReg}
+                    onChange={(e) => setAssistedVehicleReg(e.target.value.toUpperCase())}
+                    placeholder="Vehicle Reg *"
+                    className="h-9 px-3 bg-white border border-[#E7E5E0] rounded-lg font-mono uppercase"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Plant Hire Specific Fields */}
+          {bookingSubtype === 'plant_hire' && (
+            <div className="p-3.5 bg-[#FEF3C7]/40 border border-[#FDE68A] rounded-xl space-y-2.5 text-xs">
+              <span className="font-bold text-[#B45309] block">Plant Hire & Collection Period</span>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={equipmentId}
+                  onChange={(e) => setEquipmentId(e.target.value)}
+                  placeholder="Equipment / Asset ID (e.g. CAT-320-04)"
+                  className="h-9 px-2.5 bg-white border border-[#E7E5E0] rounded-lg"
+                />
+                <input
+                  type="date"
+                  value={hireStartDate}
+                  onChange={(e) => setHireStartDate(e.target.value)}
+                  className="h-9 px-2.5 bg-white border border-[#E7E5E0] rounded-lg"
+                />
+                <select
+                  value={rateBasis}
+                  onChange={(e) => setRateBasis(e.target.value as any)}
+                  className="h-9 px-2.5 bg-white border border-[#E7E5E0] rounded-lg"
+                >
+                  <option value="daily">Daily Hire Rate</option>
+                  <option value="weekly">Weekly Hire Rate</option>
+                  <option value="fixed">Fixed Contract Rate</option>
+                </select>
+              </div>
+            </div>
+          )}
 
           {/* Category Dropdown (Required for Service, Clean Dropdown for Material) */}
           <div>
@@ -558,6 +785,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({ isOpen, onClose })
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

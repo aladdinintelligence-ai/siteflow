@@ -116,6 +116,20 @@ export const UserAccountMenu: React.FC = () => {
                 <ExternalLink className="w-3 h-3 text-[#9CA3AF]" />
               </Link>
 
+              {['manager', 'director', 'marshal'].includes(user.role) && (
+                <Link
+                  href="/supervisor"
+                  onClick={() => setIsOpen(false)}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between text-[#14171A] hover:bg-[#F8F8F6] transition-colors"
+                >
+                  <div className="flex items-center gap-2">
+                    <Truck className="w-3.5 h-3.5 text-[#6B7280]" />
+                    <span>Receiving Verification (/supervisor)</span>
+                  </div>
+                  <ExternalLink className="w-3 h-3 text-[#9CA3AF]" />
+                </Link>
+              )}
+
               <Link
                 href="/login?switch=true"
                 onClick={() => setIsOpen(false)}

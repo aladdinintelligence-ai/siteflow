@@ -28,7 +28,7 @@ import {
   SEED_VEHICLES,
   SEED_DELIVERY_LOADS,
 } from '@/data/seed';
-import { api, getSocket, setAuthToken } from './api';
+import { api, getSocket, getAuthToken } from './api';
 
 export interface ToastInfo {
   id: number;
@@ -52,10 +52,17 @@ export interface AppState {
   activeDriverId: string;
   activeSupplierId: string;
 
-  // Real-time Toast Notifications for cross-role feedback
+  // Real-time Toast Notifications & Backend Sync
   toast: ToastInfo | null;
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
+  syncError: string | null;
+  lastSyncedAt: string | null;
   showToast: (message: string) => void;
   clearToast: () => void;
+  syncFromBackend: () => Promise<void>;
+  initRealtimeSync: () => void;
+  updateOrderFinancial: (orderId: string, data: { invoiceRef?: string; invoicedValue?: number; paidValue?: number; paymentStatus?: 'unpaid' | 'invoiced' | 'partially_paid' | 'paid' }) => Promise<void>;
+  updateOrderLifecycle: (orderId: string, data: { offHire?: boolean; collectionScheduled?: boolean; attendanceStatus?: 'pending' | 'attended' | 'completed' | 'disputed'; attendanceNotes?: string }) => Promise<void>;
 
   // Actions - Navigation & Operations
   setCurrentRole: (role: RoleId) => void;
@@ -116,6 +123,9 @@ export const useAppStore = create<AppState>()(
       activeDriverId: 'drv-dave',
       activeSupplierId: 'sup-tarmac',
       toast: null,
+      syncStatus: 'idle',
+      syncError: null,
+      lastSyncedAt: null,
 
       showToast: (message: string) => {
         const id = Date.now();
@@ -125,29 +135,262 @@ export const useAppStore = create<AppState>()(
           if (current?.id === id) {
             set({ toast: null });
           }
-        }, 3000);
+        }, 3500);
       },
 
       clearToast: () => set({ toast: null }),
 
       setCurrentRole: (role) => {
         set({ currentRole: role });
-        api.auth.demoSwitch(role).then((res) => {
-          if (res?.token) setAuthToken(res.token);
-        }).catch(() => {});
       },
       setCurrentSite: (siteId) => set({ currentSiteId: siteId }),
       setActiveDriver: (driverId) => set({ activeDriverId: driverId }),
       setActiveSupplier: (supplierId) => set({ activeSupplierId: supplierId }),
 
+      syncFromBackend: async () => {
+        const token = getAuthToken();
+        if (!token) return;
+        set({ syncStatus: 'syncing', syncError: null });
+        try {
+          const [ordersRes, loadsRes, expectedRes, onSiteRes, exitRes] = await Promise.allSettled([
+            api.orders.list(),
+            api.supplier.getLoads(),
+            api.gate.getExpected(),
+            api.gate.getOnSite(),
+            api.gate.getExitLogs(),
+          ]);
+
+          const updates: Partial<AppState> = {
+            syncStatus: 'synced',
+            syncError: null,
+            lastSyncedAt: new Date().toISOString(),
+          };
+
+          if (ordersRes.status === 'fulfilled' && Array.isArray(ordersRes.value?.orders) && ordersRes.value.orders.length > 0) {
+            const backendOrders: Order[] = ordersRes.value.orders.map((o: any) => ({
+              id: o._id || o.orderNumber,
+              orderNumber: o.orderNumber,
+              customerName: o.customerName || 'DJ Civils Ltd',
+              orderedBy: o.orderedBy || 'Chris Jones (Site Manager)',
+              siteId: o.siteKey || 'site-chatham',
+              siteName: o.siteName,
+              supplierId: o.supplierKey,
+              supplierName: o.supplierName,
+              isExternalSupplier: o.isExternalSupplier,
+              externalSupplierName: o.externalSupplierName,
+              externalSupplierEmail: o.externalSupplierEmail,
+              externalSupplierPhone: o.externalSupplierPhone,
+              inviteToken: o.inviteToken,
+              inviteStatus: o.inviteStatus,
+              assistedBooking: o.assistedBooking,
+              type: o.type || 'material',
+              bookingSubtype: o.bookingSubtype || 'material',
+              category: o.category,
+              description: o.description || '',
+              orderedQty: o.orderedQty,
+              unit: o.unit,
+              lines: o.lines?.map((l: any) => ({
+                id: l.lineId || l.id,
+                category: l.category,
+                description: l.description,
+                requestedQty: l.requestedQty,
+                unit: l.unit,
+                estimatedLoads: l.estimatedLoads,
+              })),
+              estimatedLoads: o.estimatedLoads || 1,
+              clarificationRequested: o.clarificationRequested,
+              clarificationNotes: o.clarificationNotes,
+              destinationId: o.destinationId,
+              destinationName: o.destinationName,
+              vehicleReg: o.assignedVehicleReg || o.vehicleReg,
+              requestedDate: o.deliveryDate ? new Date(o.deliveryDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
+              timeSlot: o.timeSlot || 'Open window',
+              hireDetails: o.hireDetails,
+              serviceDetails: o.serviceDetails,
+              unitPrice: o.unitPrice ?? 0,
+              totalPrice: o.totalPrice ?? 0,
+              commercialTerms: o.commercialTerms || 'Net 30',
+              invoicedValue: o.invoicedValue ?? 0,
+              invoiceRef: o.invoiceRef,
+              paidValue: o.paidValue ?? 0,
+              paymentStatus: o.paymentStatus || 'unpaid',
+              paidAt: o.paidAt,
+              status: o.status,
+              createdAt: o.createdAt || new Date().toISOString(),
+              notes: o.declineReason ? `Declined: ${o.declineReason}` : o.clarificationNotes,
+            }));
+            // Merge backend orders at front, keeping seed demo orders whose orderNumber isn't already in backend
+            const backendNums = new Set(backendOrders.map((b) => b.orderNumber));
+            const localOnly = get().orders.filter((o) => !backendNums.has(o.orderNumber));
+            updates.orders = [...backendOrders, ...localOnly];
+          }
+
+          if (loadsRes.status === 'fulfilled' && Array.isArray(loadsRes.value?.loads) && loadsRes.value.loads.length > 0) {
+            const backendLoads: DeliveryLoad[] = loadsRes.value.loads.map((l: any) => ({
+              id: l._id || l.loadNumber,
+              loadNumber: l.loadNumber,
+              orderId: String(l.orderId),
+              orderNumber: l.orderNumber,
+              orderLineId: l.orderLineId,
+              customerName: l.customerName || 'DJ Civils Ltd',
+              siteId: l.siteKey,
+              siteName: l.siteName,
+              destinationId: l.destinationId,
+              destinationName: l.destinationName,
+              supplierId: l.supplierKey,
+              material: l.material,
+              quantity: l.quantity,
+              unit: l.unit,
+              driverId: l.driverKey,
+              driverName: l.driverName,
+              vehicleReg: l.vehicleReg,
+              vehicleCapacity: l.vehicleCapacity,
+              vehicleType: l.vehicleType,
+              status: l.status,
+              dispatchedAt: l.dispatchedAt,
+              estimatedArrivalMinutes: l.estimatedArrivalMinutes,
+              gateEntryAt: l.gateEntryAt,
+              gateExitAt: l.gateExitAt,
+              durationMinutes: l.durationMinutes,
+              qrCode: l.qrCode,
+              tracking: l.tracking,
+            }));
+            const backendLoadNums = new Set(backendLoads.map((b) => b.loadNumber));
+            const localLoads = get().deliveryLoads.filter((l) => !backendLoadNums.has(l.loadNumber));
+            updates.deliveryLoads = [...backendLoads, ...localLoads];
+          }
+
+          const rawVisits: any[] = [];
+          if (expectedRes.status === 'fulfilled' && Array.isArray(expectedRes.value?.visits)) rawVisits.push(...expectedRes.value.visits);
+          if (onSiteRes.status === 'fulfilled' && Array.isArray(onSiteRes.value?.visits)) rawVisits.push(...onSiteRes.value.visits);
+          if (exitRes.status === 'fulfilled' && Array.isArray(exitRes.value?.visits)) rawVisits.push(...exitRes.value.visits);
+
+          if (rawVisits.length > 0) {
+            const backendVisits: Visit[] = rawVisits.map((v: any) => ({
+              id: v._id || v.visitNumber,
+              orderId: String(v.orderId),
+              orderNumber: v.orderNumber,
+              siteId: v.siteKey,
+              siteName: v.siteName,
+              supplierId: v.supplierKey,
+              supplierName: v.supplierName,
+              driverId: v.driverKey,
+              driverName: v.driverName,
+              vehicleReg: v.vehicleReg,
+              gateId: v.gateId,
+              destinationId: v.destinationId,
+              destinationName: v.destinationName,
+              type: 'material',
+              category: v.orderNumber,
+              description: v.unplannedReason || `Visit ${v.visitNumber}`,
+              orderedQty: v.dispatchedQty,
+              dispatchedQty: v.dispatchedQty,
+              unit: v.unit,
+              status: v.status,
+              scheduledAt: v.createdAt || new Date().toISOString(),
+              dispatchedAt: v.journeyStartedAt,
+              gateEntryAt: v.entryAt,
+              verifiedAt: v.verifiedAt,
+              gateExitAt: v.exitAt,
+              durationMinutes: v.durationMinutes,
+              entryAuthorised: Boolean(v.entryAuthorised),
+              entryAuthorisedBy: v.entryAuthorisedBy,
+              unplanned: v.unplanned,
+              unplannedReason: v.unplannedReason,
+              marshalFlagged: v.status === 'flagged',
+              marshalFlagReason: v.flagReason,
+            }));
+            const backendOrdNums = new Set(backendVisits.map((bv) => `${bv.orderNumber}:${bv.vehicleReg}`));
+            const localVisits = get().visits.filter((lv) => !backendOrdNums.has(`${lv.orderNumber}:${lv.vehicleReg}`));
+            updates.visits = [...backendVisits, ...localVisits];
+          }
+
+          set(updates as any);
+        } catch (err: any) {
+          set({ syncStatus: 'error', syncError: err?.message || 'Failed to sync with SiteFlow server' });
+        }
+      },
+
+      initRealtimeSync: () => {
+        if (typeof window === 'undefined') return;
+        const socket = getSocket();
+        const events = [
+          'order:created',
+          'order:updated',
+          'order:accepted',
+          'order:declined',
+          'load:dispatched',
+          'load:updated',
+          'gate:scan_in',
+          'gate:authorised',
+          'gate:entry_scanned',
+          'gate:marshal_flagged',
+          'delivery:verified',
+          'gate:exit_scanned',
+        ];
+        events.forEach((evt) => {
+          socket.off(evt);
+          socket.on(evt, (payload: any) => {
+            if (payload?.message) {
+              get().showToast(payload.message);
+            }
+            get().syncFromBackend();
+          });
+        });
+      },
+
+      updateOrderFinancial: async (orderId, data) => {
+        set((state) => ({
+          orders: state.orders.map((o) =>
+            o.id === orderId || o.orderNumber === orderId
+              ? { ...o, ...data, paidAt: data.paymentStatus === 'paid' ? new Date().toISOString() : o.paidAt }
+              : o
+          ),
+        }));
+        try {
+          await api.orders.updateFinancial(orderId, data);
+          get().showToast('Financial ledger updated & persisted to server.');
+        } catch (err: any) {
+          set({ syncError: err?.message });
+          get().showToast(`Backend sync warning: ${err?.message || 'Could not update financial status'}`);
+        }
+      },
+
+      updateOrderLifecycle: async (orderId, data) => {
+        set((state) => ({
+          orders: state.orders.map((o) => {
+            if (o.id !== orderId && o.orderNumber !== orderId) return o;
+            return {
+              ...o,
+              hireDetails: data.offHire
+                ? { ...(o.hireDetails || {}), offHireAt: new Date().toISOString(), collectionScheduled: data.collectionScheduled }
+                : o.hireDetails,
+              serviceDetails: data.attendanceStatus
+                ? { ...(o.serviceDetails || {}), attendanceStatus: data.attendanceStatus, attendanceNotes: data.attendanceNotes, completedAt: data.attendanceStatus === 'completed' ? new Date().toISOString() : undefined }
+                : o.serviceDetails,
+              status: data.attendanceStatus === 'completed' ? 'verified' : o.status,
+            };
+          }),
+        }));
+        try {
+          await api.orders.updateLifecycle(orderId, data);
+          get().showToast('Plant hire / service lifecycle updated.');
+        } catch (err: any) {
+          get().showToast(`Backend sync warning: ${err?.message || 'Could not update lifecycle'}`);
+        }
+      },
+
       createOrder: (orderInput) => {
-        const id = `ord-${Date.now().toString().slice(-4)}`;
-        const orderNumber = `DJ-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+        const tempId = `ord-${Date.now().toString().slice(-4)}`;
+        const tempOrderNumber = `DJ-2026-${Math.floor(1000 + Math.random() * 9000)}`;
         const newOrder: Order = {
           ...orderInput,
-          id,
-          orderNumber,
-          status: 'pending',
+          id: tempId,
+          orderNumber: tempOrderNumber,
+          paymentStatus: 'unpaid',
+          invoicedValue: 0,
+          paidValue: 0,
+          status: orderInput.assistedBooking ? 'dispatched' : 'pending',
           createdAt: new Date().toISOString(),
         };
 
@@ -156,24 +399,70 @@ export const useAppStore = create<AppState>()(
           orders: [newOrder, ...state.orders],
         }));
 
-        // Persist to real Node.js & MongoDB backend
-        api.orders.create({
-          type: orderInput.type,
-          category: orderInput.category,
-          description: orderInput.description,
-          orderedQty: orderInput.orderedQty,
-          unit: orderInput.unit,
-          siteKey: orderInput.siteId,
-          destinationId: orderInput.destinationId,
-          supplierKey: orderInput.supplierId,
-          timeSlot: orderInput.timeSlot,
-          unitPrice: orderInput.unitPrice,
-          commercialTerms: orderInput.commercialTerms,
-          vehicleReg: orderInput.vehicleReg,
-        }).catch((err) => console.warn('[Backend Sync]', err.message));
+        // Persist to real Node.js & MongoDB backend and reconcile orderNumber / inviteToken
+        api.orders
+          .create({
+            type: orderInput.type,
+            bookingSubtype: orderInput.bookingSubtype || 'material',
+            category: orderInput.category,
+            description: orderInput.description,
+            orderedQty: orderInput.orderedQty,
+            unit: orderInput.unit,
+            lines: orderInput.lines?.map((l) => ({
+              lineId: l.id,
+              category: l.category,
+              description: l.description,
+              requestedQty: l.requestedQty,
+              unit: l.unit,
+              estimatedLoads: l.estimatedLoads || 1,
+            })),
+            estimatedLoads: orderInput.estimatedLoads,
+            customerName: orderInput.customerName,
+            orderedBy: orderInput.orderedBy,
+            siteKey: orderInput.siteId,
+            destinationId: orderInput.destinationId,
+            supplierKey: orderInput.supplierId,
+            isExternalSupplier: orderInput.isExternalSupplier,
+            externalSupplierName: orderInput.externalSupplierName,
+            externalSupplierEmail: orderInput.externalSupplierEmail,
+            externalSupplierPhone: orderInput.externalSupplierPhone,
+            assistedBooking: orderInput.assistedBooking,
+            assistedDriverName: orderInput.assistedDriverName,
+            assistedVehicleReg: orderInput.assistedVehicleReg,
+            timeSlot: orderInput.timeSlot,
+            unitPrice: orderInput.unitPrice,
+            commercialTerms: orderInput.commercialTerms,
+            vehicleReg: orderInput.vehicleReg,
+            hireDetails: orderInput.hireDetails,
+            serviceDetails: orderInput.serviceDetails,
+          })
+          .then((res) => {
+            if (res?.order) {
+              set((state) => ({
+                syncStatus: 'synced',
+                syncError: null,
+                orders: state.orders.map((o) =>
+                  o.id === tempId
+                    ? {
+                        ...o,
+                        id: res.order._id || tempId,
+                        orderNumber: res.order.orderNumber,
+                        inviteToken: res.order.inviteToken,
+                        inviteStatus: res.order.inviteStatus,
+                      }
+                    : o
+                ),
+              }));
+              showToast(`Order ${res.order.orderNumber} saved & synced to ${newOrder.supplierName}`);
+            }
+          })
+          .catch((err) => {
+            set({ syncStatus: 'error', syncError: err?.message });
+            showToast(`Backend save failed: ${err?.message || 'Check server connection'}`);
+          });
 
-        showToast(`Order ${orderNumber} created & sent to ${newOrder.supplierName}`);
-        return id;
+        showToast(`Submitting order ${tempOrderNumber}...`);
+        return tempId;
       },
 
       acceptOrder: (orderId, notes) => {
@@ -692,6 +981,14 @@ export const useAppStore = create<AppState>()(
           deliveryLoads: newLoads,
         });
 
+        api.supplier
+          .splitOrder(order.orderNumber, { payloadPerLoad: loadSplit?.[0]?.payloadPerLoad })
+          .then(() => get().syncFromBackend())
+          .catch((err) => {
+            set({ syncError: err?.message });
+            showToast(`Sync warning: ${err?.message || 'Could not persist load split'}`);
+          });
+
         showToast(`Order ${order.orderNumber} accepted. Individual loads generated & ready for dispatch.`);
       },
 
@@ -717,6 +1014,17 @@ export const useAppStore = create<AppState>()(
               : l
           ),
         });
+
+        api.supplier
+          .assignLoad(load?.loadNumber || loadId, {
+            driverKey: driverId,
+            vehicleReg: reg,
+            driverName: driver?.name,
+          })
+          .catch((err) => {
+            set({ syncError: err?.message });
+            showToast(`Sync warning: ${err?.message || 'Could not save driver assignment'}`);
+          });
 
         showToast(`Driver ${driver?.name || 'allocated'} (${reg}) assigned to load ${load?.loadNumber || loadId}`);
       },
@@ -756,6 +1064,14 @@ export const useAppStore = create<AppState>()(
           ),
         });
 
+        api.supplier
+          .dispatchLoad(load.loadNumber || loadId)
+          .then(() => get().syncFromBackend())
+          .catch((err) => {
+            set({ syncError: err?.message });
+            showToast(`Sync warning: ${err?.message || 'Could not dispatch load on server'}`);
+          });
+
         showToast(`Load ${load.loadNumber} dispatched! Live ETA: 12 mins to ${load.destinationName}`);
       },
 
@@ -774,6 +1090,13 @@ export const useAppStore = create<AppState>()(
               : o
           ),
         });
+
+        api.supplier
+          .requestClarification(order?.orderNumber || orderId, notes)
+          .catch((err) => {
+            set({ syncError: err?.message });
+            showToast(`Sync warning: ${err?.message || 'Could not send clarification to server'}`);
+          });
 
         showToast(`Clarification request sent to Chris (Site Manager) for ${order?.orderNumber || 'order'}.`);
       },

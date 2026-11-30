@@ -83,11 +83,28 @@ export default function SiteManagerPage() {
     });
   }, [orders, siteFilter, typeFilter, statusFilter, supplierFilter, searchQuery]);
 
-  // Executive KPI Calculations
-  const totalSpend = useMemo(() => {
-    const list = siteFilter === 'all' ? orders : orders.filter((o) => o.siteId === siteFilter);
-    return list.reduce((sum, o) => sum + (o.totalPrice || 0), 0);
-  }, [orders, siteFilter]);
+  // Executive Financial Truth Calculations (Committed vs Delivered vs Invoiced vs Credits vs Actual Paid)
+  const financialSummary = useMemo(() => {
+    const list = (siteFilter === 'all' ? orders : orders.filter((o) => o.siteId === siteFilter)).filter(
+      (o) => o.status !== 'declined'
+    );
+    const committedValue = list.reduce((sum, o) => sum + (o.totalPrice || 0), 0);
+    const creditsValue = list.reduce((sum, o) => {
+      const v = visits.find((vis) => vis.orderId === o.id || vis.orderNumber === o.orderNumber);
+      if (v?.discrepancy && v.discrepancy.varianceQty < 0) {
+        return sum + Math.abs(v.discrepancy.varianceQty * (o.unitPrice || 0));
+      }
+      return sum;
+    }, 0);
+    const grossDelivered = list
+      .filter((o) => ['verified', 'completed'].includes(o.status))
+      .reduce((sum, o) => sum + (o.totalPrice || 0), 0);
+    const deliveredValue = Math.max(0, grossDelivered - creditsValue);
+    const invoicedValue = list.reduce((sum, o) => sum + (o.invoicedValue || 0), 0);
+    const paidValue = list.reduce((sum, o) => sum + (o.paidValue || 0), 0);
+    return { committedValue, deliveredValue, invoicedValue, creditsValue, paidValue };
+  }, [orders, visits, siteFilter]);
+  const totalSpend = financialSummary.committedValue;
 
   const openBookingsCount = useMemo(() => {
     const list = siteFilter === 'all' ? orders : orders.filter((o) => o.siteId === siteFilter);
@@ -295,6 +312,55 @@ export default function SiteManagerPage() {
           <span className="text-[11px] text-[#6B7280] block mt-0.5">
             Full scan-in & scan-out records
           </span>
+        </div>
+      </div>
+
+      {/* Financial Truth Strip: Committed vs Delivered vs Invoiced vs Credits vs Actual Paid */}
+      <div className="bg-white border border-[#E7E5E0] rounded-[12px] p-4 shadow-[0_1px_2px_rgba(20,23,26,0.04)] grid grid-cols-2 sm:grid-cols-5 gap-4 text-xs">
+        <div>
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6B7280] block">
+            Committed Order Value
+          </span>
+          <span className="text-base font-bold text-[#14171A] tabular-nums mt-0.5 block">
+            {formatCurrency(financialSummary.committedValue)}
+          </span>
+          <span className="text-[10px] text-[#9CA3AF]">POs placed (not yet paid)</span>
+        </div>
+        <div>
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6B7280] block">
+            Delivered / Accepted
+          </span>
+          <span className="text-base font-bold text-[#2563EB] tabular-nums mt-0.5 block">
+            {formatCurrency(financialSummary.deliveredValue)}
+          </span>
+          <span className="text-[10px] text-[#9CA3AF]">Verified receipt minus credits</span>
+        </div>
+        <div>
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6B7280] block">
+            Invoiced Value
+          </span>
+          <span className="text-base font-bold text-[#14171A] tabular-nums mt-0.5 block">
+            {formatCurrency(financialSummary.invoicedValue)}
+          </span>
+          <span className="text-[10px] text-[#9CA3AF]">Matched supplier invoices</span>
+        </div>
+        <div>
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#B45309] block">
+            Credits / Discrepancies
+          </span>
+          <span className="text-base font-bold text-[#B45309] tabular-nums mt-0.5 block">
+            {formatCurrency(financialSummary.creditsValue)}
+          </span>
+          <span className="text-[10px] text-[#9CA3AF]">Short-delivery deductions</span>
+        </div>
+        <div>
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#16A34A] block">
+            Actual Paid
+          </span>
+          <span className="text-base font-bold text-[#16A34A] tabular-nums mt-0.5 block">
+            {formatCurrency(financialSummary.paidValue)}
+          </span>
+          <span className="text-[10px] text-[#9CA3AF]">Settled remittances only</span>
         </div>
       </div>
 

@@ -4,6 +4,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { useRouter, usePathname } from 'next/navigation';
 import { RoleId } from '@/lib/types';
 import { api, getAuthToken, setAuthToken } from '@/lib/api';
+import { useAppStore } from '@/lib/store';
 
 export interface AuthUser {
   id: string;
@@ -46,6 +47,7 @@ export const ROUTE_PERMISSIONS: Record<string, RoleId[]> = {
   '/supplier': ['supplier', 'manager', 'director'],
   '/driver': ['driver', 'manager', 'director'],
   '/marshal': ['marshal', 'manager', 'director'],
+  '/supervisor': ['marshal', 'manager', 'director'],
   '/analyst': ['analyst', 'manager', 'director'],
   '/discovery': ['manager', 'director'],
   '/profile': ['manager', 'director', 'ordering', 'supplier', 'driver', 'marshal', 'analyst'],
@@ -74,6 +76,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (res?.success && res.user) {
         setUser(res.user);
         setTokenState(existingToken);
+        useAppStore.getState().setCurrentRole(res.user.role);
+        if (res.user.supplierId) useAppStore.getState().setActiveSupplier(res.user.supplierId);
+        if (res.user.driverId) useAppStore.getState().setActiveDriver(res.user.driverId);
+        useAppStore.getState().initRealtimeSync();
+        useAppStore.getState().syncFromBackend();
       } else {
         setAuthToken(null);
         setUser(null);
@@ -103,7 +110,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [user]
   );
 
-  const login = async (email: string, password: string = 'SiteFlow2026!', redirectPath?: string | null) => {
+  const login = async (email: string, password: string = '', redirectPath?: string | null) => {
     setIsLoading(true);
     try {
       const res = await api.auth.login({ email, password });
@@ -111,9 +118,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthToken(res.token);
         setTokenState(res.token);
         setUser(res.user);
+        useAppStore.getState().setCurrentRole(res.user.role);
+        if (res.user.supplierId) useAppStore.getState().setActiveSupplier(res.user.supplierId);
+        if (res.user.driverId) useAppStore.getState().setActiveDriver(res.user.driverId);
+        useAppStore.getState().initRealtimeSync();
+        useAppStore.getState().syncFromBackend();
 
         const userRole = res.user.role as RoleId;
-        const defaultHome = ROLE_HOME_PATHS[userRole] || '/director';
+        const defaultHome = ROLE_HOME_PATHS[userRole] || '/manager';
 
         // Check if redirectPath is valid and authorized for this user's role
         let targetDestination = defaultHome;
