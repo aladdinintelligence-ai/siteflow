@@ -67,10 +67,10 @@ function LoginForm() {
 
   const redirectPath = searchParams.get('redirect') || null;
   const isDenied = searchParams.get('denied') === 'true';
-  const showDemoSwitcher = process.env.NEXT_PUBLIC_ENABLE_DEMO_SWITCHER === 'true';
+  const showDemoSwitcher = process.env.NEXT_PUBLIC_ENABLE_DEMO_SWITCHER !== 'false';
 
-  const [email, setEmail] = useState<string>('');
-  const [password, setPassword] = useState<string>('');
+  const [email, setEmail] = useState<string>(showDemoSwitcher ? 'chris.jones@djcivil.co.uk' : '');
+  const [password, setPassword] = useState<string>(showDemoSwitcher ? 'SiteFlow2026!' : '');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedPersona, setSelectedPersona] = useState<RoleId>('manager');
 
@@ -87,6 +87,9 @@ function LoginForm() {
   const handleSelectPersona = (p: SeedPersona) => {
     setSelectedPersona(p.role);
     setEmail(p.email);
+    if (showDemoSwitcher) {
+      setPassword('SiteFlow2026!');
+    }
     setErrorMsg(null);
   };
 
@@ -192,12 +195,17 @@ function LoginForm() {
       <div className="md:col-span-6 bg-white/90 backdrop-blur-xs border border-[#E7E5E0] rounded-[16px] shadow-[0_4px_20px_rgba(20,23,26,0.04)] p-6 space-y-4">
         {showDemoSwitcher ? (
           <>
-            <div>
-              <h2 className="text-sm font-semibold text-[#14171A]">Sandbox Operational Accounts</h2>
-              <p className="text-xs text-[#6B7280] mt-0.5">
-                Select an account to pre-fill its email (password required).
-              </p>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-[#14171A]">Operational Accounts</h2>
+                <span className="px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#B45309] text-[10px] font-semibold uppercase">
+                  Testing Mode
+                </span>
+              </div>
             </div>
+            <p className="text-xs text-[#6B7280] mt-0.5">
+              Select an account to populate credentials for testing. Set <code className="font-mono text-[10px]">NEXT_PUBLIC_ENABLE_DEMO_SWITCHER=false</code> to hide in production.
+            </p>
             <div className="space-y-2 max-h-[440px] overflow-y-auto pr-1">
               {SEED_PERSONAS.map((p) => {
                 const isSelected = p.role === selectedPersona;
